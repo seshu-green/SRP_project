@@ -3,7 +3,7 @@
 ## Overview
 
 An intelligent, multimodal food and health assistant designed to connect everyday meals with reliable nutritional and medical insights. Built on a scalable Django backend with real-time Server-Sent Events (SSE), the application allows users to upload meal photos or ask questions in plain language—automatically identifying dishes through a vision recognition pipeline, cross-referencing nutritional values, preparation methods, and health records from the database, and streaming context-aware guidance live with clear step-by-step progress updates. Whether identifying a dish on a plate, comparing nutritional benefits, or checking which foods to eat or avoid for specific health conditions, it delivers fast, well-structured answers with full conversation history in a clean chat interface.
-
+There are few layers developed before reaching core like guessing and like searching or querying or like filtering and then main core to ans.
 ---
 
 ## How to Use
