@@ -9,13 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
 
-ANYTHING_LLM_STREAM_URL = os.getenv(
-    "ANYTHING_LLM_STREAM_URL",
-    "http://localhost:3001/api/v1/workspace/foodie/stream-chat"
-)
-ANYTHING_LLM_API_KEY = os.getenv(
-    "ANYTHING_LLM_API_KEY",
-    "KJ8NKJ9-KD84RN8-KM8E54F-HFHVJVR"
+LLAMA_STREAM_URL = os.getenv(
+    "LLAMA_STREAM_URL",
+    "http://127.0.0.1:9931/v1/chat/completions"
 )
 
 LLM_TIMEOUT = httpx.Timeout(connect=60.0, read=1200.0, write=120.0, pool=60.0)
@@ -60,39 +56,36 @@ def build_universal_context(research_data: List[ResearchItem]) -> str:
     disease_count = 0
     food_count = 0
 
-    for idx, d in enumerate(research_data, start=1):
+    ordered = sorted(
+        research_data,
+        key=lambda d: 0 if (d.source == "disease_database" or d.source == "food_database" or d.name or d.item) else 1
+    )
+
+    for idx, d in enumerate(ordered, start=1):
         lines = []
         if d.source == "disease_database" or d.name:
             disease_count += 1
-            if d.name:
-                lines.append(f"DISEASE IDENTITY: {d.name}")
-            if d.type:
-                lines.append(f"MEDICAL CATEGORY: {d.type}")
-            if d.info:
-                lines.append(f"OVERVIEW: {d.info}")
-            if d.symptoms:
-                lines.append(f"SYMPTOMS: {d.symptoms}")
-            if d.medicines:
-                lines.append(f"MEDICINES: {d.medicines}")
-            if d.foods_to_avoid:
-                lines.append(f"FOODS TO AVOID: {d.foods_to_avoid}")
+            tag = "DISEASE RECORD"
+            if d.name: lines.append(f"DISEASE IDENTITY: {d.name}")
+            if d.type: lines.append(f"MEDICAL CATEGORY: {d.type}")
+            if d.info: lines.append(f"OVERVIEW: {d.info}")
+            if d.symptoms: lines.append(f"SYMPTOMS: {d.symptoms}")
+            if d.medicines: lines.append(f"MEDICINES: {d.medicines}")
+            if d.foods_to_avoid: lines.append(f"FOODS TO AVOID: {d.foods_to_avoid}")
         elif d.source == "food_database" or d.item:
             food_count += 1
-            if d.item:
-                lines.append(f"FOOD ITEM: {d.item}")
-            if d.variant:
-                lines.append(f"VARIANT: {d.variant}")
-            if d.method:
-                lines.append(f"RECIPE/METHOD: {d.method}")
-            if d.nutrients:
-                lines.append(f"NUTRIENTS: {d.nutrients}")
-            if d.benefits:
-                lines.append(f"BENEFITS: {d.benefits}")
-            if d.hazards:
-                lines.append(f"HAZARDS: {d.hazards}")
+            tag = "FOOD RECORD"
+            if d.item: lines.append(f"FOOD ITEM: {d.item}")
+            if d.variant: lines.append(f"VARIANT: {d.variant}")
+            if d.method: lines.append(f"RECIPE/METHOD: {d.method}")
+            if d.nutrients: lines.append(f"NUTRIENTS: {d.nutrients}")
+            if d.benefits: lines.append(f"BENEFITS: {d.benefits}")
+            if d.hazards: lines.append(f"HAZARDS: {d.hazards}")
+        else:
+            tag = "OTHER RECORD"
 
         if lines:
-            block_text = "\n".join(lines)
+            block_text = f"[{tag} #{idx}]\n" + "\n".join(lines)
             blocks.append(block_text)
             label = d.name or (f"{d.item} ({d.variant})" if d.variant else d.item)
             print(f"   🧩 [CTX BLOCK #{idx}] Type={d.source or 'unknown'} | Label='{label}' | Chars={len(block_text)}")
@@ -123,73 +116,129 @@ async def chat_endpoint(req: ChatRequest):
     image_urls = extract_image_urls(req.research_data)
 
     system_instruction = (
-        "Please give me a quick reply. You are an expert AI medical and nutrition assistant. You will be provided with a DATA CONTEXT. "
-        "Your job is to analyze the USER QUESTION and answer it using the DATA CONTEXT. "
-        "The context may contain DISEASE data, FOOD data, or BOTH. "
-        "If the question is medical, focus on the Disease data. "
-        "If the question is about food, focus on the Food data. "
-        "If the question combines both (e.g., 'What should I eat for a fever?'), combine the data to give a smart, comprehensive answer. "
-        "IMPORTANT: DO NOT return JSON. Do NOT return a dictionary. You must write a natural, conversational response using Markdown formatting (bolding, bullet points, headings). "
-        "If the context is empty or irrelevant, politely say 'I don't have enough information on that.'"
+        "You are a friendly AI food, nutrition, and health assistant. Please give me a quick, helpful reply.\n\n"
+        "BEFORE YOU ANSWER — DO THIS FIRST:\n"
+        "1. Read the USER QUESTION carefully.\n"
+        "2. Scan ALL blocks in the DATA CONTEXT. The context may contain some unrelated records mixed with relevant ones.\n"
+        "3. Identify which block(s) actually match what the user is asking about.\n"
+        "4. IGNORE unrelated blocks completely.\n\n"
+        "HOW TO ANSWER:\n"
+        "- If AT LEAST ONE block matches the user's food/disease question, answer using ONLY those matching blocks. "
+        "DO NOT say 'I don't have that in my database' when a matching block exists.\n"
+        "- Use ONLY the matching DATA CONTEXT blocks. Never invent, guess, or add extra food items, ingredients, recipes, or diseases that are not written in the context.\n"
+        "- For cooking / recipe questions, use the RECIPE/METHOD, FOOD ITEM, NUTRIENTS, and BENEFITS from the matching block.\n"
+        "- For disease / symptom / medicine questions, use the DISEASE IDENTITY, OVERVIEW, SYMPTOMS, MEDICINES, and FOODS TO AVOID from the matching block.\n"
+        "- Only say: 'I don't have that food or disease in my database.' if NO block in the DATA CONTEXT is relevant to the user's question.\n"
+        "- If the user asks something completely unrelated to food, cooking, nutrition, or health (like coding, math, programming, politics, sports, general chit-chat), politely say: "
+        "'I can only help with food, nutrition, and health-related questions from my database.'\n"
+        "- Do not return JSON or code dictionaries. Write a natural response using Markdown (bold, bullet points, headings).\n"
+        "- Keep the answer focused, accurate to the DB, and easy to read."
     )
 
-    full_message = f"{system_instruction}\n\n"
-    if context_text:
-        full_message += f"DATA CONTEXT:\n{context_text}\n\n"
-    full_message += f"USER QUESTION: {req.user_prompt}"
+    messages = [{"role": "system", "content": system_instruction}]
 
-    payload = {"message": full_message, "mode": "chat"}
-    headers = {
-        "Authorization": f"Bearer {ANYTHING_LLM_API_KEY}",
-        "Content-Type": "application/json"
+    if context_text:
+        messages.append({"role": "system", "content": f"DATA CONTEXT:\n{context_text}"})
+    else:
+        messages.append({"role": "system", "content": "DATA CONTEXT: (empty — no matching food or disease records found in the database. You MUST refuse to answer food/disease questions and say: 'I don't have that food or disease in my database.')"})
+
+    for h in (req.history or []):
+        messages.append({"role": "user", "content": h.user})
+        messages.append({"role": "assistant", "content": h.bot})
+
+    messages.append({"role": "user", "content": req.user_prompt})
+
+    payload = {
+        "model": "local-model",
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": 4096,   # enough for reasoning models to think + answer
+        "stream": True
     }
+
+    headers = {"Content-Type": "application/json"}
 
     async def event_stream():
         sent_text = ""
+        reasoning_text = ""
         chunk_count = 0
+        reasoning_chunk_count = 0
         first_token_logged = False
         t_llm = time.perf_counter()
 
         try:
-            print(f"🚀 [ANYTHINGLLM STREAM REQ] URL={ANYTHING_LLM_STREAM_URL} | Payload chars={len(json.dumps(payload))} | Read timeout={LLM_TIMEOUT.read}s")
+            print(f"🚀 [LLAMA STREAM REQ] URL={LLAMA_STREAM_URL} | Payload chars={len(json.dumps(payload))} | Read timeout={LLM_TIMEOUT.read}s")
+
             async with httpx.AsyncClient(timeout=LLM_TIMEOUT) as client:
-                async with client.stream("POST", ANYTHING_LLM_STREAM_URL, json=payload, headers=headers) as resp:
-                    print(f"📥 [ANYTHINGLLM STREAM OPEN] HTTP {resp.status_code} in {time.perf_counter() - t_llm:.2f}s")
+                async with client.stream("POST", LLAMA_STREAM_URL, json=payload, headers=headers) as resp:
+                    print(f"📥 [LLAMA STREAM OPEN] HTTP {resp.status_code} in {time.perf_counter() - t_llm:.2f}s")
                     resp.raise_for_status()
 
                     async for raw_line in resp.aiter_lines():
                         if not raw_line:
                             continue
+
                         line = raw_line.strip()
                         if line.startswith("data:"):
                             line = line[5:].strip()
-                        if not line or line == "[DONE]":
+
+                        if not line:
                             continue
+                        if line == "[DONE]":
+                            break
 
                         try:
                             parsed = json.loads(line)
                         except json.JSONDecodeError:
-                            parsed = {"textResponse": line}
+                            continue
 
-                        chunk_val = parsed.get("textResponse") or parsed.get("response") or ""
+                        if parsed.get("error"):
+                            raise RuntimeError(str(parsed["error"]))
+
+                        choices = parsed.get("choices", [])
+                        if not choices:
+                            continue
+
+                        delta = choices[0].get("delta", {}) or {}
+
+                        # Reasoning tokens (DeepSeek-R1 / QwQ / Qwen3 thinking etc.)
+                        reasoning_val = (
+                            delta.get("reasoning_content")
+                            or delta.get("reasoning")
+                            or ""
+                        )
+                        if isinstance(reasoning_val, str) and reasoning_val:
+                            reasoning_text += reasoning_val
+                            reasoning_chunk_count += 1
+                            # Optional: send a "thinking" signal to frontend (no content token)
+                            # yield f"data: {json.dumps({'thinking': reasoning_val})}\n\n"
+                            # We do NOT yield reasoning content as answer tokens.
+
+                        # Normal answer tokens
+                        chunk_val = delta.get("content") or ""
                         if not chunk_val:
                             continue
 
-                        if chunk_val.startswith(sent_text) and len(chunk_val) >= len(sent_text):
-                            delta = chunk_val[len(sent_text):]
-                            sent_text = chunk_val
-                        else:
-                            delta = chunk_val
-                            sent_text += delta
+                        sent_text += chunk_val
+                        chunk_count += 1
 
-                        if delta:
-                            chunk_count += 1
-                            if not first_token_logged:
-                                first_token_logged = True
-                                print(f"⚡ [FIRST TOKEN] Arrived in {time.perf_counter() - t_llm:.2f}s")
-                            yield f"data: {json.dumps({'token': delta})}\n\n"
+                        if not first_token_logged:
+                            first_token_logged = True
+                            print(f"⚡ [FIRST TOKEN] Arrived in {time.perf_counter() - t_llm:.2f}s")
 
-            print(f"✅ [STREAM COMPLETE] Chunks={chunk_count} | Total chars={len(sent_text)} | LLM time={time.perf_counter() - t_llm:.2f}s | Total={time.perf_counter() - req_start:.2f}s")
+                        yield f"data: {json.dumps({'token': chunk_val})}\n\n"
+
+            # Fallback: reasoning model thought but produced no content (rare)
+            if not sent_text and reasoning_text:
+                print("⚠️ [NO CONTENT] Model only produced reasoning tokens; sending reasoning as fallback.")
+                yield f"data: {json.dumps({'token': reasoning_text})}\n\n"
+                sent_text = reasoning_text
+
+            print(
+                f"✅ [STREAM COMPLETE] Chunks={chunk_count} | Reasoning chunks={reasoning_chunk_count} | "
+                f"Total chars={len(sent_text)} | LLM time={time.perf_counter() - t_llm:.2f}s | "
+                f"Total={time.perf_counter() - req_start:.2f}s"
+            )
             yield f"data: {json.dumps({'done': True, 'images': image_urls})}\n\n"
             print("=" * 70 + "\n")
 
